@@ -475,7 +475,7 @@
                         <label>
                             <input type="checkbox" name="include_series" value="{{ series }}"
                                    {% if series in include_series %}checked{% endif %}
-                                   onchange="syncRecentCard('series', '{{ series }}', this.checked)">
+                                   onchange="syncRecentCard('series', this.value, this.checked)">
                             <span class="item-text">
                                 <span>{{ series }}</span>
                                 {% if series_groups and series_groups.get(series) %}
@@ -508,7 +508,7 @@
                         <label>
                             <input type="checkbox" name="include_movies" value="{{ movie }}"
                                    {% if movie in include_movies %}checked{% endif %}
-                                   onchange="syncRecentCard('movie', '{{ movie }}', this.checked)">
+                                   onchange="syncRecentCard('movie', this.value, this.checked)">
                             <span class="item-text">
                                 <span>{{ movie }}</span>
                                 {% if movie_groups and movie_groups.get(movie) %}
@@ -541,7 +541,7 @@
                         <label>
                             <input type="checkbox" name="include_live" value="{{ channel.title }}"
                                    {% if channel.title in include_live %}checked{% endif %}
-                                   onchange="syncRecentCard('live', '{{ channel.title }}', this.checked)">
+                                   onchange="syncRecentCard('live', this.value, this.checked)">
                             {% if channel['tvg_logo'] %}
                             <img src="{{ channel['tvg_logo'] }}" alt="{{ channel.title }}" class="logo" loading="lazy">
                             {% endif %}
@@ -576,7 +576,8 @@
                  data-title="{{ item['title'] }}">
                 
                 <button class="toggle-btn {% if item['is_selected'] %}selected{% endif %}"
-                        onclick="toggleItem('{{ item['content_type'] }}', '{{ item['title'] }}', this)">
+                        data-type="{{ item['content_type'] }}" data-title="{{ item['title'] }}"
+                        onclick="toggleItem(this.dataset.type, this.dataset.title, this)">
                     {% if item['is_selected'] %}Selected{% else %}+ Add{% endif %}
                 </button>
                 {% if item['content_type'] != 'live' %}
@@ -638,7 +639,7 @@
             const checkboxes = document.querySelectorAll(`input[name="include_${type}"]`);
             checkboxes.forEach(cb => {
                 cb.checked = true;
-                syncRecentCard(type === 'live' ? 'live' : type.replace('include_', ''), cb.value, true);
+                syncRecentCard(type === 'movies' ? 'movie' : type, cb.value, true, false);
                 updateItemStyle(cb);
             });
         }
@@ -647,7 +648,7 @@
             const checkboxes = document.querySelectorAll(`input[name="include_${type}"]`);
             checkboxes.forEach(cb => {
                 cb.checked = false;
-                syncRecentCard(type === 'live' ? 'live' : type.replace('include_', ''), cb.value, false);
+                syncRecentCard(type === 'movies' ? 'movie' : type, cb.value, false, false);
                 updateItemStyle(cb);
             });
         }
@@ -717,7 +718,7 @@
             fetch('/toggle_item', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({type: type, title: title})
+                body: JSON.stringify({type: type, title: title, generate: true})
             })
             .then(response => response.json())
             .then(data => {
@@ -749,8 +750,8 @@
             }
         }
 
-        function syncRecentCard(type, title, checked) {
-            const card = document.querySelector(`.recent-card[data-type="${type}"][data-title="${title}"]`);
+        function syncRecentCard(type, title, checked, persist = true) {
+            const card = document.querySelector(`.recent-card[data-type="${type}"][data-title="${CSS.escape(title)}"]`);
             if (card) {
                 const button = card.querySelector('.toggle-btn');
                 if (checked) {
@@ -763,19 +764,21 @@
                     button.textContent = '+ Add';
                 }
             }
-            
-            fetch('/toggle_item', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({type: type, title: title})
-            });
+
+            if (persist) {
+                fetch('/toggle_item', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({type: type, title: title, selected: checked})
+                });
+            }
         }
 
         function toggleDownload(type, title) {
             fetch('/toggle_download', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({type: type, title: title})
+                body: JSON.stringify({type: type, title: title, generate: true})
             })
             .then(response => response.json())
             .then(data => {

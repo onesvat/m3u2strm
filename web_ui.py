@@ -45,10 +45,9 @@ def load_filters():
 def save_filters(filters, trigger_task=True):
     """Save filters to config file. Optionally skip task rerun."""
     try:
-        config_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config")
-        os.makedirs(config_dir, exist_ok=True)
+        os.makedirs(os.path.dirname(FILTERS_FILE), exist_ok=True)
 
-        with open(os.path.join(config_dir, "filters.json"), "w") as f:
+        with open(FILTERS_FILE, "w") as f:
             json.dump(filters, f, indent=2)
 
         if trigger_task:
@@ -184,19 +183,19 @@ def toggle_item():
     filter_list = filters.get(filter_key, [])
     item_title_lower = item_title.lower()
 
-    found = False
-    for i, f in enumerate(filter_list):
-        if f.lower() == item_title_lower:
-            filters[filter_key].pop(i)
-            selected = False
-            found = True
-            break
+    present = any(f.lower() == item_title_lower for f in filter_list)
+    # An explicit state keeps repeated calls idempotent; without one, toggle
+    selected = data["selected"] if "selected" in data else not present
 
-    if not found:
-        filters[filter_key].append(item_title)
-        selected = True
+    if selected and not present:
+        filter_list.append(item_title)
+    elif not selected and present:
+        filter_list = [f for f in filter_list if f.lower() != item_title_lower]
+    filters[filter_key] = filter_list
 
-    save_filters(filters, trigger_task=False)
+    # The recently-added cards have no save button, so they generate right away;
+    # list checkboxes wait for "Save Filters & Generate"
+    save_filters(filters, trigger_task=bool(data.get("generate")))
 
     return jsonify({"success": True, "selected": selected})
 
