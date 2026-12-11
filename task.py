@@ -866,6 +866,7 @@ def group_series_episodes(items):
                         "season": season,
                         "episodes": [],
                         "tvg_logo": item["tvg_logo"],
+                        "group_title": item["group_title"],
                         "ids": [],
                     }
                 series_dict[key]["episodes"].append(episode)
@@ -892,6 +893,7 @@ def group_series_episodes(items):
                 "season": season,
                 "total_episodes": len(episodes),
                 "tvg_logo": data["tvg_logo"],
+                "group_title": data["group_title"],
                 "content_type": "series",
             }
         )

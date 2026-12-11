@@ -197,6 +197,12 @@
             object-fit: contain;
         }
 
+        .checkbox-item .item-text {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+        }
+
         .checkbox-item .group {
             color: var(--text-secondary);
             font-size: 0.8rem;
@@ -470,7 +476,12 @@
                             <input type="checkbox" name="include_series" value="{{ series }}"
                                    {% if series in include_series %}checked{% endif %}
                                    onchange="syncRecentCard('series', '{{ series }}', this.checked)">
-                            <span>{{ series }}</span>
+                            <span class="item-text">
+                                <span>{{ series }}</span>
+                                {% if series_groups and series_groups.get(series) %}
+                                <span class="group">{{ series_groups[series]|join(', ') }}</span>
+                                {% endif %}
+                            </span>
                             {% if series in include_series %}
                             <span class="selected-badge">Selected</span>
                             {% endif %}
@@ -498,7 +509,12 @@
                             <input type="checkbox" name="include_movies" value="{{ movie }}"
                                    {% if movie in include_movies %}checked{% endif %}
                                    onchange="syncRecentCard('movie', '{{ movie }}', this.checked)">
-                            <span>{{ movie }}</span>
+                            <span class="item-text">
+                                <span>{{ movie }}</span>
+                                {% if movie_groups and movie_groups.get(movie) %}
+                                <span class="group">{{ movie_groups[movie]|join(', ') }}</span>
+                                {% endif %}
+                            </span>
                             {% if movie in include_movies %}
                             <span class="selected-badge">Selected</span>
                             {% endif %}
@@ -594,7 +610,7 @@
                 {% endif %}
                 {% endif %}
 
-                {% if item['content_type'] == 'live' and item['group_title'] %}
+                {% if item['group_title'] %}
                 <div class="live-group">{{ item['group_title'] }}</div>
                 {% endif %}
             </div>

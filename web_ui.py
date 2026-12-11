@@ -102,8 +102,17 @@ def index():
         items = parse_m3u_file(m3u_file)
         categorized = categorize_items(items, True)
 
-        all_series_names = sorted(set(s.series_name for s in categorized["series"]))
-        all_movie_names = sorted(set(m.title for m in categorized["movies"]))
+        series_groups = {}
+        for s in categorized["series"]:
+            series_groups.setdefault(s.series_name, set()).add(s.group_title)
+        movie_groups = {}
+        for m in categorized["movies"]:
+            movie_groups.setdefault(m.title, set()).add(m.group_title)
+        series_groups = {k: sorted(g for g in v if g) for k, v in series_groups.items()}
+        movie_groups = {k: sorted(g for g in v if g) for k, v in movie_groups.items()}
+
+        all_series_names = sorted(series_groups)
+        all_movie_names = sorted(movie_groups)
         all_live = categorized["live"]
 
         recent_limit = int(os.getenv("RECENTLY_ADDED_LIMIT", "100"))
@@ -111,6 +120,8 @@ def index():
 
         for item in recently_added:
             if item["content_type"] == "series":
+                if not item.get("group_title"):
+                    item["group_title"] = ", ".join(series_groups.get(item["title"], []))
                 item["is_selected"] = item["title"] in include_series
                 item["is_download"] = item["title"] in download_series
             elif item["content_type"] == "movie":
@@ -124,6 +135,8 @@ def index():
             "index.html",
             series=all_series_names,
             movies=all_movie_names,
+            series_groups=series_groups,
+            movie_groups=movie_groups,
             live_tv=all_live,
             include_series=include_series,
             include_movies=include_movies,
