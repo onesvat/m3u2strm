@@ -66,13 +66,14 @@ python task.py
 
 ### Content Groups
 Content type is now automatically detected from URL patterns:
-- **Series**: URLs containing `/series/` with `.mkv` extension
-- **Movies**: URLs containing `/movie/` with `.mkv` extension
+- **Series**: URLs containing `/series/` (any extension: `.mkv`, `.mp4`, ...)
+- **Movies**: URLs containing `/movie/` (any extension)
 - **Live TV**: Requires group filter (no URL pattern available)
 
 | Variable | Description | Example |
 |----------|-------------|---------|
 | `LIVE_GROUPS` | Groups containing live TV (required for Live TV filtering) | `LIVE,TV,CHANNELS,ULUSAL` |
+| `EXCLUDE_GROUPS` | Groups to drop entirely, any content type (comma separated, case-insensitive) | `ADULTS,DE• Neu Aktuell` |
 
 ### Additional Settings
 
@@ -153,8 +154,8 @@ vods/
 ## Content Detection Logic
 
 Content type is now automatically detected from URL patterns:
-- **Series**: URLs containing `/series/` with `.mkv` extension
-- **Movies**: URLs containing `/movie/` with `.mkv` extension
+- **Series**: URLs containing `/series/` (any extension: `.mkv`, `.mp4`, ...)
+- **Movies**: URLs containing `/movie/` (any extension)
 - **Live TV**: All other URLs (requires `LIVE_GROUPS` filter)
 
 Episode detection patterns:

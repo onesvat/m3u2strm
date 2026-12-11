@@ -7,6 +7,7 @@ services:
       - TASK_INTERVAL=30
       - M3U_URL=http://example.com/playlist.m3u
       - LIVE_GROUPS=LIVE,TV,ULUSAL
+      - EXCLUDE_GROUPS=ADULTS
       - TELEGRAM_BOT_TOKEN=your_bot_token
       - TELEGRAM_CHAT_ID=your_chat_id
       - RECENTLY_ADDED_LIMIT=100

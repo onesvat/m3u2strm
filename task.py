@@ -102,6 +102,11 @@ def parse_m3u_file(file_path):
     # Split by #EXTINF to get individual entries
     entries = content.split("#EXTINF:")[1:]
 
+    # Groups listed here never reach the UI, STRM files or notifications
+    excluded_groups = {
+        g.strip().lower() for g in os.getenv("EXCLUDE_GROUPS", "").split(",") if g.strip()
+    }
+
     for entry in entries:
         lines = entry.strip().split("\n", 1)
         if len(lines) < 2:
@@ -115,6 +120,8 @@ def parse_m3u_file(file_path):
         tvg_name = extract_attribute(info_line, "tvg-name")
         tvg_logo = extract_attribute(info_line, "tvg-logo")
         group_title = extract_attribute(info_line, "group-title")
+        if group_title.strip().lower() in excluded_groups:
+            continue
 
         # Extract title (the part after the last comma in the info line)
         title_match = re.search(r",\s*([^,]+)$", info_line)
@@ -142,9 +149,10 @@ def extract_attribute(text, attr_name):
 
 def detect_content_type(url):
     """Detect content type from URL pattern."""
-    if "/movie/" in url and ".mkv" in url:
+    # Any container counts: the provider serves some titles as .mp4 or .avi
+    if "/movie/" in url:
         return "movie"
-    elif "/series/" in url and ".mkv" in url:
+    elif "/series/" in url:
         return "series"
     else:
         return "live"
@@ -825,7 +833,7 @@ def get_recently_added_items(m3u_file, limit=100):
     categorized = []
     for item in items:
         url = item.get("url", "")
-        id_match = re.search(r"/(\d+)(\.mkv)?$", url)
+        id_match = re.search(r"/(\d+)(\.\w+)?$", url)
         if id_match:
             item_id = int(id_match.group(1))
             content_type = detect_content_type(url)
