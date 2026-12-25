@@ -1,0 +1,10 @@
+*
+!backend/
+!backend/**
+!ui/
+!ui/**
+!pyproject.toml
+!uv.lock
+**/__pycache__
+ui/node_modules
+ui/dist

@@ -2,3 +2,10 @@
 __pycache__
 vods/
 config/
+.venv/
+*.egg-info/
+ui/node_modules/
+ui/dist/
+config-v2/
+vods-v2/
+.env

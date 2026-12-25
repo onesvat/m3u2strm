@@ -1,22 +1,33 @@
-version: '3.8'
-
 services:
-  task-runner:
-    image: m3u2strm:latest
+  m3u2strm2:
+    image: m3u2strm:2
+    build: .
     environment:
-      - TASK_INTERVAL=30
-      - M3U_URL=http://example.com/playlist.m3u
-      - LIVE_GROUPS=LIVE,TV,ULUSAL
-      - EXCLUDE_GROUPS=ADULTS
-      - TELEGRAM_BOT_TOKEN=your_bot_token
-      - TELEGRAM_CHAT_ID=your_chat_id
-      - RECENTLY_ADDED_LIMIT=100
-      - DEBUG_LOGGING=false
-      - WEB_UI_PORT=8475 
-      - DOWNLOAD_HOURS=01-08
+      XTREAM_URL: ${XTREAM_URL:-}
+      XTREAM_USERNAME: ${XTREAM_USERNAME:-}
+      XTREAM_PASSWORD: ${XTREAM_PASSWORD:-}
+      EXCLUDE_GROUPS: ${EXCLUDE_GROUPS:-}
+      LIVE_EXTENSION: ${LIVE_EXTENSION:-ts}
+      XTREAM_USER_AGENT: ${XTREAM_USER_AGENT:-VLC/3.0.20 LibVLC/3.0.20}
+      LIVE_GROUPS: ${LIVE_GROUPS:-}
+      REFRESH_INTERVAL_MINUTES: ${REFRESH_INTERVAL_MINUTES:-0}
+      REFRESH_HOURS: ${REFRESH_HOURS:-}
+      DOWNLOADS_ENABLED: ${DOWNLOADS_ENABLED:-false}
+      DOWNLOAD_HOURS: ${DOWNLOAD_HOURS:-}
+      DOWNLOAD_MIN_FREE_GB: ${DOWNLOAD_MIN_FREE_GB:-20}
+      DOWNLOAD_SPEED_LIMIT_KBPS: ${DOWNLOAD_SPEED_LIMIT_KBPS:-0}
+      JELLYFIN_REFRESH_ENABLED: ${JELLYFIN_REFRESH_ENABLED:-false}
+      JELLYFIN_URL: ${JELLYFIN_URL:-}
+      JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:-}
+      TELEGRAM_ENABLED: ${TELEGRAM_ENABLED:-false}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      EPG_FALLBACK_FILE: ${EPG_FALLBACK_FILE:-}
+      EPG_CHANNEL_MAP: ${EPG_CHANNEL_MAP:-}
     ports:
-      - "8475:8475"
+      - "${BIND_ADDRESS:-127.0.0.1}:${WEB_UI_PORT:-8476}:8476"
     volumes:
-      - ./data:/app/vods
+      - "${CONFIG_MOUNT:-./config-v2}:/app/config"
+      - "${OUTPUT_MOUNT:-./vods-v2}:/app/vods"
       - /etc/localtime:/etc/localtime:ro
     restart: unless-stopped

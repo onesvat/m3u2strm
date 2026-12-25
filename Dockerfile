@@ -1,30 +1,18 @@
-FROM python:3.9-slim
+FROM node:22-bookworm-slim AS frontend
+WORKDIR /build/ui
+RUN corepack enable
+COPY ui/package.json ui/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY ui/ ./
+RUN pnpm build
 
+FROM python:3.12-slim
+COPY --from=ghcr.io/astral-sh/uv:0.11.24 /uv /uvx /bin/
 WORKDIR /app
-
-# Install required packages
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-
-# Copy application files
-COPY task.py .
-COPY web_ui.py .
-COPY downloader.py .
-COPY health.py .
-COPY requirements.txt .
-COPY templates templates
-
-# Create directory for volume mount
-RUN mkdir -p /app/vods
-RUN mkdir -p /app/config
-
-# Environment variables (can be overridden at runtime)
-ENV TASK_INTERVAL=5 \
-    DEBUG_LOGGING=false \
-    WEB_UI_PORT=8475 
-
-# Expose the web UI port
-EXPOSE ${WEB_UI_PORT}
-
-# Run the application
-CMD ["python", "task.py"]
+ENV WEB_UI_HOST=0.0.0.0 WEB_UI_PORT=8476 CONFIG_DIR=/app/config OUTPUT_DIR=/app/vods UI_DIR=/app/ui
+COPY pyproject.toml uv.lock ./
+COPY backend/ ./backend/
+RUN uv sync --locked --no-dev --no-editable
+COPY --from=frontend /build/ui/dist/ ./ui/
+EXPOSE 8476
+CMD ["/app/.venv/bin/m3u2strm", "serve"]
