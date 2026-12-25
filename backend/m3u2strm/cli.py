@@ -36,7 +36,7 @@ def main():
             uvicorn.run(create_app(settings), host=settings.host, port=settings.port, access_log=False)
             return
         if args.command == "import-v1":
-            catalog = Catalog(settings.config_dir / "catalog.db")
+            catalog = Catalog(settings.config_dir / "catalog.db", settings)
             result = import_v1(catalog, args.filters, args.library, args.mapping, args.apply)
         elif args.command == "compare":
             result = compare(args.staging.resolve(strict=True), args.current.resolve(strict=True))

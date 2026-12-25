@@ -79,9 +79,6 @@ def normalized_kind(kind, raw, categories, settings):
     ids = raw.get("category_ids")
     ids = ids if isinstance(ids, list) and ids else [raw.get("category_id")]
     groups = list(dict.fromkeys(categories[text(item)] for item in ids if text(item) in categories))
-    excluded = any(matches_group(group, settings.exclude_groups) for group in groups)
-    if kind == "channel" and settings.live_groups:
-        excluded |= not any(matches_group(group, settings.live_groups) for group in groups)
     return {
         "key": f"{kind}:{entity_id}",
         "kind": kind,
@@ -101,7 +98,6 @@ def normalized_kind(kind, raw, categories, settings):
         "cast": text(raw.get("cast")),
         "trailer": text(raw.get("youtube_trailer")),
         "quality": quality(raw, name),
-        "excluded": excluded,
     }
 
 

@@ -1,9 +1,15 @@
 import json
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 
-from .xtream import ProviderError
+from .config import Settings
+from .xtream import ProviderError, matches_group
+
+# Values of items.excluded. Hidden categories can be shown again in the settings page,
+# locked ones (EXCLUDE_GROUPS) cannot.
+VISIBLE, HIDDEN, LOCKED = 0, 1, 2
 
 
 SCHEMA = """
@@ -69,7 +75,22 @@ def write_state(db, key, value):
     )
 
 
-def upsert(db, item, seen, date_known):
+def visibility(kind, groups, settings, rules):
+    """Explicit choices win over LIVE_GROUPS; EXCLUDE_GROUPS wins over everything."""
+    if any(matches_group(group, settings.exclude_groups) for group in groups):
+        return LOCKED
+    chosen = rules.get(kind, {})
+    choices = [chosen[group] for group in groups if group in chosen]
+    if any(choices):
+        return VISIBLE
+    if choices and len(choices) == len(groups):
+        return HIDDEN
+    if kind == "channel" and settings.live_groups:
+        return VISIBLE if any(matches_group(group, settings.live_groups) for group in groups) else HIDDEN
+    return VISIBLE
+
+
+def upsert(db, item, seen, date_known, excluded=VISIBLE):
     db.execute(
         """INSERT INTO items
         (key, kind, parent, provider_id, data, added, first_seen, date_known, modified, excluded)
@@ -79,7 +100,7 @@ def upsert(db, item, seen, date_known):
             active=1, excluded=excluded.excluded""",
         (
             item["key"], item["kind"], item.get("parent"), item["provider_id"], encode(item),
-            item.get("added"), seen, int(date_known), item.get("modified"), int(item.get("excluded", False)),
+            item.get("added"), seen, int(date_known), item.get("modified"), excluded,
         ),
     )
 
@@ -102,7 +123,10 @@ LEFT JOIN selections s ON s.key=i.key
 
 
 class Catalog:
-    def __init__(self, path):
+    def __init__(self, path, settings=None):
+        self.settings = settings or Settings()
+        # Writers of this process queue here instead of racing for the SQLite lock.
+        self.writer = threading.Lock()
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
         db = sqlite3.connect(path, timeout=10)
@@ -114,13 +138,22 @@ class Catalog:
 
     @contextmanager
     def connect(self, *, write=False):
-        db = sqlite3.connect(self.path, timeout=10)
+        if write:
+            with self.writer, self._connect("BEGIN IMMEDIATE") as db:
+                yield db
+        else:
+            with self._connect("BEGIN") as db:
+                yield db
+
+    @contextmanager
+    def _connect(self, begin):
+        db = sqlite3.connect(self.path, timeout=60)
         db.row_factory = sqlite3.Row
         db.create_function("fold", 1, fold, deterministic=True)
         db.execute("PRAGMA foreign_keys=ON")
         try:
             with db:
-                db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                db.execute(begin)
                 yield db
         finally:
             db.close()
@@ -134,8 +167,12 @@ class Catalog:
             write_state(db, key, value)
 
     def listing(self, listings):
+        """Store the provider lists and return the names of categories seen for the first time."""
         seen = now()
         with self.connect(write=True) as db:
+            rules = read_state(db, "category_rules", {})
+            known = read_state(db, "known_categories", {})
+            fresh = []
             previous = bool(read_state(db, "last_catalog"))
             pending = set(read_state(db, "sweep_pending", []))
             for kind, records in listings.items():
@@ -145,15 +182,66 @@ class Catalog:
                 }
                 if current and len(keys) * 2 < len(current):
                     raise ProviderError("Xtream kataloğu olağandışı küçüldü. Önceki katalog korundu.")
+                levels = {}
                 for item in records:
-                    upsert(db, item, seen, previous)
+                    level = visibility(kind, item["groups"], self.settings, rules)
+                    levels[item["key"]] = level
+                    upsert(db, item, seen, previous, level)
+                names = {group for item in records for group in item["groups"]
+                         if levels[item["key"]] != LOCKED}
+                if kind in known:
+                    fresh.extend(sorted(names - set(known[kind]), key=fold))
+                known[kind] = sorted(names | set(known.get(kind, [])))
                 db.executemany("UPDATE items SET active=0 WHERE key=?", ((key,) for key in current - keys))
                 if kind == "series":
-                    visible = {item["key"] for item in records if not item.get("excluded")}
+                    visible = {key for key, level in levels.items() if level == VISIBLE}
                     pending.update(visible - current)
                     pending.intersection_update(visible)
+            write_state(db, "known_categories", known)
             write_state(db, "last_catalog", seen)
             write_state(db, "sweep_pending", sorted(pending))
+            return fresh
+
+    def apply_visibility(self, db, kind=None):
+        rules = read_state(db, "category_rules", {})
+        updates = []
+        for row in db.execute(
+            """SELECT key, kind, excluded, json_extract(data, '$.groups') AS groups FROM items
+               WHERE kind!='episode' AND (? IS NULL OR kind=?)""", (kind, kind)
+        ):
+            level = visibility(row["kind"], json.loads(row["groups"] or "[]"), self.settings, rules)
+            if level != row["excluded"]:
+                updates.append((level, row["key"]))
+        db.executemany("UPDATE items SET excluded=? WHERE key=?", updates)
+
+    def refresh_visibility(self):
+        with self.connect(write=True) as db:
+            self.apply_visibility(db)
+
+    def category_settings(self, kind):
+        with self.connect() as db:
+            return [
+                {"name": row["name"], "total": row["total"], "selected": row["selected"], "visible": bool(row["visible"])}
+                for row in db.execute(
+                    """SELECT g.value AS name, COUNT(*) AS total, COALESCE(SUM(s.selected), 0) AS selected,
+                              MIN(i.excluded)=0 AS visible
+                       FROM items i JOIN json_each(i.data, '$.groups') g LEFT JOIN selections s ON s.key=i.key
+                       WHERE i.kind=? AND i.active=1 AND i.excluded<2
+                       GROUP BY g.value ORDER BY fold(g.value)""", (kind,)
+                )
+            ]
+
+    def set_categories(self, kind, changes):
+        """Show or hide categories. Titles that are already selected stay in the library."""
+        available = {row["name"] for row in self.category_settings(kind)}
+        if not changes or not changes.keys() <= available:
+            return False
+        with self.connect(write=True) as db:
+            rules = read_state(db, "category_rules", {})
+            rules.setdefault(kind, {}).update(changes)
+            write_state(db, "category_rules", rules)
+            self.apply_visibility(db, kind)
+        return True
 
     def candidates(self, limit, sweep_age=86400, skip=(), selected_age=None):
         with self.connect(write=True) as db:
@@ -162,7 +250,8 @@ class Catalog:
                 """SELECT i.key, i.provider_id, i.checked, i.modified, i.checked_modified,
                           i.date_known, i.retry_at, COALESCE(s.selected, 0) AS selected
                    FROM items i LEFT JOIN selections s ON s.key=i.key
-                   WHERE i.kind='series' AND i.active=1 AND i.excluded=0
+                   WHERE i.kind='series' AND i.active=1
+                   AND (i.excluded=0 OR (i.excluded=1 AND s.selected=1))
                    ORDER BY selected DESC, i.modified DESC, i.key"""
             ).fetchall()
             keys = {row["key"] for row in rows}
@@ -214,7 +303,7 @@ class Catalog:
         with self.connect() as db:
             return db.execute(
                 """SELECT i.key, i.provider_id FROM items i JOIN selections s ON s.key=i.key
-                   WHERE s.selected=1 AND i.kind='movie' AND i.active=1 AND i.excluded=0
+                   WHERE s.selected=1 AND i.kind='movie' AND i.active=1 AND i.excluded<2
                    AND (i.checked IS NULL OR i.modified IS NOT i.checked_modified)"""
             ).fetchall()
 
@@ -234,9 +323,9 @@ class Catalog:
             (encode(useful), seen, key),
         )
 
-    def detail(self, key, *, include_excluded=False):
+    def detail(self, key):
         with self.connect() as db:
-            row = db.execute(ITEM_QUERY + " WHERE i.key=? AND (i.excluded=0 OR ?)", (key, include_excluded)).fetchone()
+            row = db.execute(ITEM_QUERY + " WHERE i.key=? AND i.excluded<2", (key,)).fetchone()
             if not row:
                 return None
             item = item_view(row)
@@ -255,7 +344,9 @@ class Catalog:
     def select(self, key, selected, download=False):
         with self.connect(write=True) as db:
             if not db.execute(
-                """SELECT 1 FROM items WHERE key=? AND kind!='episode' AND excluded=0 AND (active=1 OR ?=0)""",
+                """SELECT 1 FROM items WHERE key=? AND kind!='episode'
+                AND ((active=1 AND excluded=0) OR (excluded<2 AND ?=0)
+                     OR (active=1 AND excluded=1 AND key IN (SELECT key FROM selections WHERE selected=1)))""",
                 (key, selected),
             ).fetchone():
                 return False
@@ -268,12 +359,13 @@ class Catalog:
 
     def page(self, *, page=1, size=24, kind=None, query="", group="", selected=None,
              year=None, rating=None, quality="", library=False):
-        conditions = ["i.kind!='episode'", "i.excluded=0"]
+        conditions = ["i.kind!='episode'"]
         params = []
         if library:
+            conditions.append("i.excluded<2")
             conditions.append("(s.selected=1 OR i.key IN (SELECT owner FROM managed))")
         else:
-            conditions.append("i.active=1")
+            conditions.append("i.excluded=0 AND i.active=1")
 
         def restrict(condition, value):
             if value is not None and value != "":

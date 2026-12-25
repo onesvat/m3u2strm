@@ -75,6 +75,17 @@ h1 { margin-bottom: .28rem; font: 700 clamp(2.25rem, 5vw, 3.5rem)/1.06 var(--dis
 input[type=checkbox] { accent-color: var(--accent); }
 .feedback { padding: .7rem .9rem; border-left: 3px solid var(--accent); background: #1e293c; margin-bottom: 1rem; }
 .feedback.problem { border-color: var(--amber); color: var(--amber); }
+.section-title { font: 700 1.35rem var(--display); margin-bottom: .4rem; }
+.hint { color: var(--muted); line-height: 1.5; margin-bottom: 1rem; max-width: 46rem; }
+.categories { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr)); gap: .5rem; }
+.categories label { display: flex; align-items: center; gap: .65rem; min-height: 2.75rem; padding: .5rem .8rem; border: 1px solid #637ca9; border-radius: .45rem; background: #222e46; cursor: pointer; }
+.categories label:hover { border-color: var(--accent); }
+.categories label.off { border-style: dashed; border-color: var(--line); background: transparent; }
+.categories label.off .category-name { color: var(--muted); }
+.categories input { width: 1.1rem; height: 1.1rem; flex: none; margin: 0; }
+.category-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.categories small { color: var(--muted); white-space: nowrap; }
+.categories .empty { grid-column: 1 / -1; }
 .empty { border: 1px dashed var(--line); border-radius: .55rem; padding: clamp(1.4rem, 5vw, 3.5rem); text-align: center; color: var(--muted); }
 .empty h2 { color: var(--text); font: 700 1.35rem var(--display); margin-bottom: .55rem; }
 .empty p:last-child { margin-bottom: 0; }

@@ -19,9 +19,10 @@ uv run --env-file .env m3u2strm serve
 
 ## Ayarlar
 
-- `EXCLUDE_GROUPS` ve `LIVE_GROUPS` virgülle ayrılır. `ADULTS,DE•*` örneğinde ilki tam ad, ikincisi önek eşleşmesidir. `LIVE_GROUPS` boşsa tüm canlı kategoriler kullanılabilir.
+- Film, dizi ve canlı TV kategorileri arayüzdeki **Ayarlar** sayfasından açılıp kapatılır. Gizlenen kategoriler aranmaz ve taranmaz. Daha önce seçilen başlıklar kütüphanede kalır. Sağlayıcının yeni eklediği kategoriler görünür başlar ve **Durum** sayfasındaki işlemlerde belirtilir.
+- `EXCLUDE_GROUPS` ve `LIVE_GROUPS` virgülle ayrılır. `ADULTS,DE•*` örneğinde ilki tam ad, ikincisi önek eşleşmesidir. `EXCLUDE_GROUPS` kategorileri kilitlidir, Ayarlar sayfasında görünmez ve oradan açılamaz. `LIVE_GROUPS` canlı kategorilerin başlangıç durumunu belirler, Ayarlar sayfasındaki seçim önceliklidir. Boşsa tüm canlı kategoriler açık başlar.
 - Canlı yayın uzantısı için `LIVE_EXTENSION` varsayılanı `ts`. Gerekirse sağlayıcının formatına göre `m3u8` kullan.
-- `REFRESH_INTERVAL_MINUTES` varsayılan olarak `0`. Otomatik metadata yenilemesi için pozitif bir dakika değeri tanımla. `REFRESH_HOURS` isteğe bağlı `HH-HH` aralığıdır.
+- `REFRESH_INTERVAL_MINUTES` varsayılan olarak `0`. Otomatik metadata yenilemesi için pozitif bir dakika değeri tanımla. Katalog üç aralık boyunca (en az 2 saat) yenilenmezse `/api/status` bunu sorun olarak bildirir. `REFRESH_HOURS` isteğe bağlı `HH-HH` aralığıdır.
 - `DOWNLOADS_ENABLED` varsayılan olarak kapalı. Kullanıcı etkinleştirip içerik seçtiğinde `DOWNLOAD_HOURS`, `DOWNLOAD_MIN_FREE_GB` ve `DOWNLOAD_SPEED_LIMIT_KBPS` uygulanır. Jellyfin ve Xtream boş bağlantı kontrolleri indirme öncesinde kullanılır.
 - `JELLYFIN_REFRESH_ENABLED` ve `TELEGRAM_ENABLED` varsayılan olarak kapalı. Açıldıklarında sırasıyla `JELLYFIN_URL` ile `JELLYFIN_API_KEY` ve `TELEGRAM_BOT_TOKEN` ile `TELEGRAM_CHAT_ID` gerekir. Yerel sağlık bilgisi `GET /api/status` adresindedir. Home Assistant kullanılıyorsa sensörü v2 portuna ve ihtiyaç duyduğu alanlara göre ayarla.
 - `EPG_FALLBACK_FILE` yerel bir XMLTV dosyasını gösterir. Docker altında dosya yolu container içinden erişilebilir olmalı, örneğin `/app/config/fallback.xml`. İsteğe bağlı `EPG_CHANNEL_MAP` bir JSON dosyasıdır. `{"channel:123": "TRT1.tr"}` biçiminde Xtream kanalını yedek rehberdeki kimliğe bağlar. Xtream rehberinin kapsamadığı kanallarda bu yerel rehber kullanılabilir. Jellyfin'de v2'nin ürettiği `live.m3u` ve `guide.xml` yollarını kullan.

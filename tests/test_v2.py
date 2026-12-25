@@ -1,12 +1,16 @@
 import json
+import sqlite3
 import tempfile
+import threading
+import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 from m3u2strm import epg
 from m3u2strm.api import public
-from m3u2strm.catalog import Catalog
+from m3u2strm.catalog import HIDDEN, LOCKED, VISIBLE, Catalog, now, visibility
 from m3u2strm.config import Settings
 from m3u2strm.downloads import allowed_hours
 from m3u2strm.importer import import_v1
@@ -30,7 +34,7 @@ class OfflineTest(unittest.TestCase):
             exclude_groups=("ADULTS", "DE•*"),
         )
         self.provider = Xtream(self.settings)
-        self.catalog = Catalog(self.settings.config_dir / "catalog.db")
+        self.catalog = Catalog(self.settings.config_dir / "catalog.db", self.settings)
 
     def movie(self, identifier=1, name="Aşk, Ölüm ve Robotlar"):
         return normalized_kind("movie", {
@@ -62,7 +66,7 @@ class OfflineTest(unittest.TestCase):
     def test_normalization_filters_and_output_url(self):
         hidden = normalized_kind("movie", {"stream_id": 10, "name": "Name", "category_id": 8},
                                  {"8": "de• Film"}, self.settings)
-        self.assertTrue(hidden["excluded"])
+        self.assertEqual(visibility("movie", hidden["groups"], self.settings, {}), LOCKED)
         self.assertEqual(self.movie()["extension"], "mp4")
         self.assertEqual(self.movie()["name"], "Aşk, Ölüm ve Robotlar")
         info, episodes = self.episodes()
@@ -251,3 +255,129 @@ class OfflineTest(unittest.TestCase):
         self.assertEqual(self.catalog.candidates(10), [])
         self.assertEqual([row["key"] for row in self.catalog.candidates(10, selected_age=3600)],
                          ["series:2"])
+
+    def test_category_choices_filter_the_catalog_but_keep_selected_titles(self):
+        self.catalog.listing({"movie": [self.movie(), self.movie(3, "Second")], "series": [self.series()]})
+        self.catalog.select("movie:1", True)
+        self.assertEqual(self.catalog.category_settings("movie"),
+                         [{"name": "Türkçe", "total": 2, "selected": 1, "visible": True}])
+        self.assertFalse(self.catalog.set_categories("movie", {"Unknown": False}))
+        self.assertTrue(self.catalog.set_categories("movie", {"Türkçe": False}))
+        self.assertEqual(self.catalog.page(kind="movie")["total"], 0)
+        self.assertEqual(self.catalog.groups("movie"), [])
+        self.assertEqual(self.catalog.recent(1, 10)["total"], 0)
+        self.assertEqual(self.catalog.page(library=True)["total"], 1)
+        self.assertFalse(self.catalog.select("movie:3", True))
+        self.assertTrue(self.catalog.select("movie:1", True, True))
+        output = Output(self.catalog, self.settings, self.provider)
+        self.assertTrue(any(path.endswith(".strm") for path in output.run(None)))
+        # The choice survives a provider refresh and can be taken back.
+        self.catalog.listing({"movie": [self.movie(), self.movie(3, "Second")], "series": [self.series()]})
+        self.assertFalse(self.catalog.category_settings("movie")[0]["visible"])
+        self.catalog.set_categories("movie", {"Türkçe": True})
+        self.assertEqual(self.catalog.page(kind="movie")["total"], 2)
+
+    def test_hidden_series_are_not_scanned_until_shown_or_selected(self):
+        self.catalog.listing({"series": [self.series(), self.series(7)]})
+        self.catalog.select("series:7", True)
+        self.catalog.set_categories("series", {"Drama": False})
+        self.assertEqual([row["key"] for row in self.catalog.candidates(10)], ["series:7"])
+        self.catalog.set_categories("series", {"Drama": True})
+        self.assertEqual(len(self.catalog.candidates(10)), 2)
+
+    def test_locked_categories_cannot_be_shown(self):
+        locked = normalized_kind("movie", {"stream_id": 5, "name": "Locked", "category_id": 1},
+                                 {"1": "ADULTS"}, self.settings)
+        self.catalog.listing({"movie": [self.movie(), locked]})
+        self.assertEqual([row["name"] for row in self.catalog.category_settings("movie")], ["Türkçe"])
+        self.assertFalse(self.catalog.set_categories("movie", {"ADULTS": True}))
+        self.assertEqual(visibility("movie", ["ADULTS"], self.settings, {"movie": {"ADULTS": True}}), LOCKED)
+        self.assertIsNone(self.catalog.detail("movie:5"))
+
+    def test_live_groups_are_the_default_and_choices_override_them(self):
+        settings = Settings(live_groups=("TR-*",))
+        self.assertEqual(visibility("channel", ["TR-HABER"], settings, {}), VISIBLE)
+        self.assertEqual(visibility("channel", ["US-USA"], settings, {}), HIDDEN)
+        rules = {"channel": {"US-USA": True, "TR-HABER": False}}
+        self.assertEqual(visibility("channel", ["US-USA"], settings, rules), VISIBLE)
+        self.assertEqual(visibility("channel", ["TR-HABER"], settings, rules), HIDDEN)
+
+    def test_new_categories_are_reported_once(self):
+        self.assertEqual(self.catalog.listing({"movie": [self.movie()]}), [])
+        added = self.movie(4) | {"groups": ["Belgesel"]}
+        self.assertEqual(self.catalog.listing({"movie": [self.movie(), added]}), ["Belgesel"])
+        self.assertEqual(self.catalog.listing({"movie": [self.movie(), added]}), [])
+
+    def test_live_list_follows_remaining_channels_and_reports_missing_ones(self):
+        self.catalog.listing({"channel": [self.channel(), self.channel(10, "TRT2.tr")]})
+        self.catalog.select("channel:8", True)
+        self.catalog.select("channel:10", True)
+        output = Output(self.catalog, self.settings, self.provider)
+        output.run(None)
+        self.catalog.listing({"channel": [self.channel(10, "TRT2.tr")]})
+        self.assertEqual(output.run(None), ["live.m3u"])
+        self.assertNotIn("TRT1.tr", (self.settings.output_dir / "live.m3u").read_text())
+        self.assertIn("TRT 1", self.catalog.status()["sync_error"])
+
+    def test_catalog_stays_writable_while_files_are_written(self):
+        self.catalog.listing({"movie": [self.movie(), self.movie(3, "Second")]})
+        self.catalog.select("movie:1", True)
+        self.catalog.select("movie:3", True)
+        output = Output(self.catalog, self.settings, self.provider)
+        original, waited = output.title, []
+
+        def slow(db, item, changed, jobs):
+            if item["key"] == "movie:1":
+                writer = threading.Thread(target=self.catalog.set_state, args=("probe", 1))
+                writer.start()
+                waited.append(writer)
+            time.sleep(0.05)
+            original(db, item, changed, jobs)
+
+        with patch.object(output, "title", slow):
+            output.run(None)
+        waited[0].join(5)
+        self.assertFalse(waited[0].is_alive())
+        self.assertEqual(self.catalog.state("probe"), 1)
+
+    def test_provider_worker_survives_a_locked_database(self):
+        service = Service(self.settings)
+        self.addCleanup(service.close)
+        done = threading.Event()
+        calls = []
+
+        def refresh(scheduled=False):
+            calls.append(scheduled)
+            if len(calls) == 1:
+                raise sqlite3.OperationalError("database is locked")
+            done.set()
+
+        original = service.catalog.set_state
+        locked = patch.object(service.catalog, "set_state", side_effect=sqlite3.OperationalError("database is locked"))
+        with patch.object(service, "refresh", refresh), self.assertLogs("m3u2strm.service", "ERROR"):
+            locked.start()
+            service.start()
+            service.enqueue("refresh")
+            deadline = time.monotonic() + 5
+            while (not calls or service.pending) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            locked.stop()
+            self.assertEqual(service.catalog.set_state, original)
+            self.assertTrue(service.enqueue("refresh"))
+            self.assertTrue(done.wait(5))
+        self.assertTrue(all(thread.is_alive() for thread in service.threads))
+
+    def test_status_reports_stale_catalog_and_stopped_worker(self):
+        service = Service(replace(self.settings, refresh_minutes=60))
+        service.catalog.set_state("last_catalog", now() - 1800)
+        service.catalog.set_state("epg_error", "Xtream rehberi yok veya okunamadı.")
+        self.assertTrue(service.status()["ok"])
+        self.assertEqual(service.first_refresh(3600) - service.catalog.state("last_catalog"), 3600)
+        service.catalog.set_state("last_catalog", now() - 37 * 3600)
+        self.assertEqual(service.status()["problems"], ["Katalog 37 saattir yenilenmedi."])
+        self.assertLessEqual(service.first_refresh(3600), now())
+        thread = threading.Thread(target=lambda: None)
+        thread.start()
+        thread.join()
+        service.threads.append(thread)
+        self.assertIn("Arka plan işi durdu, uygulamayı yeniden başlat.", service.status()["problems"])

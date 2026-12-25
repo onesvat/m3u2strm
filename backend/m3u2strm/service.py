@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 class Service:
     def __init__(self, settings, provider=None):
         self.settings = settings
-        self.catalog = Catalog(settings.config_dir / "catalog.db")
+        self.catalog = Catalog(settings.config_dir / "catalog.db", settings)
         self.provider = provider or Xtream(settings)
         self.output = Output(self.catalog, settings, self.provider)
         self.downloads = Downloads(settings, self.provider, self.download_blocked, self.download_done)
@@ -33,6 +33,7 @@ class Service:
         self.download_completions = Queue()
 
     def start(self):
+        self.catalog.refresh_visibility()
         targets = [self.local_worker, self.provider_worker]
         if self.settings.downloads:
             targets.append(self.downloads.worker)
@@ -69,11 +70,19 @@ class Service:
         result = self.catalog.status()
         with self.flags:
             pending = sorted(self.pending)
-        problems = [result[field] for field in ("refresh_error", "sync_error", "epg_error") if result[field]]
+        problems = [result[field] for field in ("refresh_error", "sync_error") if result[field]]
+        # A provider without a guide is normal; losing a guide that used to work is not.
+        if result["epg_error"] and self.xml_path.is_file():
+            problems.append(result["epg_error"])
         if not self.provider.configured:
             problems.insert(0, "Xtream ayarları eksik.")
         elif not result["last_catalog"]:
             problems.insert(0, "Katalog henüz yenilenmedi.")
+        elif self.stale(result["last_catalog"]):
+            hours = (now() - result["last_catalog"]) // 3600
+            problems.insert(0, f"Katalog {hours} saattir yenilenmedi.")
+        if any(not thread.is_alive() for thread in self.threads) and not self.stop.is_set():
+            problems.insert(0, "Arka plan işi durdu, uygulamayı yeniden başlat.")
         expires = result["account"].get("expires")
         if expires and expires - now() <= 30 * 86400:
             problems.append("Xtream aboneliği sona erdi." if expires <= now() else "Xtream aboneliği 30 gün içinde sona erecek.")
@@ -83,9 +92,35 @@ class Service:
             "downloads_enabled": self.settings.downloads,
         }
 
+    def stale(self, last_catalog):
+        if not self.settings.refresh_minutes:
+            return False
+        limit = max(3 * self.settings.refresh_minutes * 60, 2 * 3600)
+        if self.settings.refresh_hours:
+            limit += 86400
+        return now() - last_catalog > limit
+
+    def failed(self, field, message, error):
+        """Report an unexpected error. Reporting must never end the worker that calls it."""
+        logger.error("%s %s: %s", message, type(error).__name__, self.provider.scrub(str(error)))
+        try:
+            self.catalog.set_state(field, message)
+            self.event(message)
+        except Exception as cause:
+            logger.error("The error could not be saved. %s", type(cause).__name__)
+
+    def first_refresh(self, interval):
+        """Catch up soon after a restart instead of waiting for a full interval."""
+        last = self.catalog.state("last_catalog")
+        return min(now() + interval, max(now(), last + interval)) if last else now() + interval
+
     def provider_worker(self):
         interval = self.settings.refresh_minutes * 60
-        deadline = now() + interval
+        try:
+            deadline = self.first_refresh(interval)
+        except Exception as error:
+            deadline = now() + interval
+            self.failed("refresh_error", "Katalog durumu okunamadı.", error)
         while not self.stop.is_set():
             try:
                 job = self.provider_tasks.get(timeout=1)
@@ -109,11 +144,9 @@ class Service:
                         self.catalog.save_series(job, info, episodes)
                     self.sync_wake.set()
             except ProviderError as error:
-                self.catalog.set_state("refresh_error", str(error))
-                self.event(str(error))
-            except Exception:
-                logger.error("A catalog task failed.")
-                self.catalog.set_state("refresh_error", "Katalog işlemi tamamlanamadı.")
+                self.failed("refresh_error", str(error), error)
+            except Exception as error:
+                self.failed("refresh_error", "Katalog işlemi tamamlanamadı.", error)
             finally:
                 with self.flags:
                     self.pending.discard(job)
@@ -121,9 +154,11 @@ class Service:
     def refresh(self, scheduled=False):
         account = self.provider.account()
         self.catalog.set_state("account", account)
-        self.catalog.listing(self.provider.listing())
+        fresh = self.catalog.listing(self.provider.listing())
         self.catalog.set_state("refresh_error", None)
         self.event("Xtream kataloğu güncellendi.")
+        if fresh:
+            self.event(f"Yeni kategori: {', '.join(fresh[:10])}")
         self.expiry_notice(account)
         self.update_epg()
         self.sync_wake.set()
@@ -220,9 +255,8 @@ class Service:
                     completed.append(self.download_completions.get_nowait())
                 if changes or completed:
                     self.notify(changes, completed)
-            except Exception:
-                logger.error("A local sync failed.")
-                self.catalog.set_state("sync_error", "Yerel senkron tamamlanamadı. Çıktı yollarını ve izinleri kontrol et.")
+            except Exception as error:
+                self.failed("sync_error", "Yerel senkron tamamlanamadı. Çıktı yollarını ve izinleri kontrol et.", error)
 
     @staticmethod
     def account_busy(account):

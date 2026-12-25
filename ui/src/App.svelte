@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte'
   import Poster from './Poster.svelte'
 
-  type Section = 'discover' | 'library' | 'recent' | 'live' | 'downloads' | 'status'
+  type Section = 'discover' | 'library' | 'recent' | 'live' | 'downloads' | 'settings' | 'status'
   type Kind = 'movie' | 'series' | 'channel' | 'episode'
   type Item = {
     key: string; kind: Kind; name: string; original_name?: string; artwork?: string;
@@ -14,10 +14,12 @@
   type Recent = {title: Item; date: number | null; season: number | null; episodes: Item[]; episode_count?: number}
   type Page<T> = {items: T[]; total: number; page: number; size: number}
   type Group = {name: string; total: number}
+  type Category = {name: string; total: number; selected: number; visible: boolean}
+  type CategoryKind = 'movie' | 'series' | 'channel'
   type Guide = {name: string; start: number; stop?: number}
   type Status = {
     configured: boolean; ok: boolean; problems: string[]; events: {time: number; message: string}[];
-    last_catalog?: number; last_full_sweep?: number; last_sync?: number; indexed_series: number; total_series: number;
+    last_catalog?: number; last_full_sweep?: number; last_sync?: number; epg_error?: string; indexed_series: number; total_series: number;
     pending_series: number; epg_channels: number; provider_jobs: string[]; automatic_refresh: boolean;
     account: {expires?: number; active_connections?: number; max_connections?: number}
   }
@@ -33,7 +35,13 @@
     {id: 'recent', label: 'Son Eklenenler', icon: '◷'},
     {id: 'live', label: 'Canlı TV', icon: '▣'},
     {id: 'downloads', label: 'İndirmeler', icon: '↓'},
+    {id: 'settings', label: 'Ayarlar', icon: '⚙'},
     {id: 'status', label: 'Durum', icon: '◎'}
+  ]
+  const categoryKinds: {id: CategoryKind; label: string; unit: string}[] = [
+    {id: 'movie', label: 'Film', unit: 'film'},
+    {id: 'series', label: 'Dizi', unit: 'dizi'},
+    {id: 'channel', label: 'Canlı TV', unit: 'kanal'}
   ]
   const kinds = {movie: 'Film', series: 'Dizi', channel: 'Kanal', episode: 'Bölüm'}
   const dateFormat = new Intl.DateTimeFormat('tr', {dateStyle: 'medium', timeStyle: 'short'})
@@ -58,6 +66,9 @@
   let downloads = $state<Downloads | null>(null)
   let detail = $state<Item | null>(null)
   let guide = $state<Guide[]>([])
+  let categoryKind = $state<CategoryKind>('movie')
+  let categories = $state<Category[]>([])
+  let categoryQuery = $state('')
   let dialog: HTMLDialogElement
   let error = $state('')
   let message = $state('')
@@ -69,6 +80,10 @@
 
   const heading = $derived(navigation.find(item => item.id === section)?.label || '')
   const lastPage = $derived(Math.max(1, Math.ceil(total / pageSize)))
+  const fold = (value: string) => value.replace(/[İIı]/g, 'i').toLowerCase()
+  const listedCategories = $derived(categories.filter(item => fold(item.name).includes(fold(categoryQuery.trim()))))
+  const shownCategories = $derived(categories.filter(item => item.visible))
+  const categoryUnit = $derived(categoryKinds.find(item => item.id === categoryKind)?.unit || '')
   const sections = $derived(
     Array.from(new Set(detail?.episodes?.map(episode => episode.season) || []))
   )
@@ -130,6 +145,12 @@
         downloads = await api<Downloads>('/api/downloads')
         return
       }
+      if (section === 'settings') {
+        const target = categoryKind
+        const result = await api<Category[]>(`/api/settings/categories/${target}`)
+        if (current === generation && target === categoryKind) categories = result
+        return
+      }
       const params = {page, size: 24}
       if (section === 'recent') {
         const data = await api<Page<Recent>>(`/api/recent?${queryString({...params, undated})}`)
@@ -185,6 +206,8 @@
     quality = ''
     selectedOnly = false
     undated = false
+    categoryQuery = ''
+    categories = []
     page = 1
     groups = []
     items = []
@@ -194,6 +217,33 @@
     void load()
     void loadGroups()
     window.scrollTo({top: 0})
+  }
+
+  function pickCategoryKind(id: CategoryKind) {
+    categoryKind = id
+    categories = []
+    message = ''
+    void load()
+  }
+
+  async function showCategories(names: string[], visible: boolean) {
+    if (!names.length) return
+    const target = categoryKind
+    working = 'categories'
+    error = ''
+    message = ''
+    try {
+      const result = await api<Category[]>(`/api/settings/categories/${target}`, 'PUT',
+        {categories: Object.fromEntries(names.map(name => [name, visible]))})
+      if (target === categoryKind) categories = result
+      message = names.length === 1 ? `${names[0]} ${visible ? 'gösteriliyor' : 'gizlendi'}.` :
+        `${names.length} kategori ${visible ? 'gösteriliyor' : 'gizlendi'}.`
+    } catch (cause) {
+      error = (cause as Error).message
+      await load()
+    } finally {
+      working = ''
+    }
   }
 
   function pickFilters() {
@@ -456,6 +506,44 @@
           {#each downloads.history as row}<p>{row.name} · {row.result} · {date(row.time)}</p>{:else}<p>İndirme kaydı yok.</p>{/each}
         </section>
       </div>
+    {:else if section === 'settings'}
+      <h2 class="section-title">Kategoriler</h2>
+      <p class="hint">Yalnız işaretli kategoriler Arama, Son Eklenenler ve Canlı TV sayfalarında görünür.
+        Gizlediğin bir kategoriden daha önce seçtiğin başlıklar kütüphanende kalır.</p>
+      <div class="tabs" aria-label="İçerik türü">
+        {#each categoryKinds as option}
+          <button class:chosen={categoryKind === option.id} aria-pressed={categoryKind === option.id}
+            onclick={() => pickCategoryKind(option.id)}>{option.label}</button>
+        {/each}
+      </div>
+      <div class="filters">
+        <label class="search"><span aria-hidden="true">⌕</span><input type="search" aria-label="Kategori ara"
+          placeholder="Kategori ara" bind:value={categoryQuery} /></label>
+        <button disabled={Boolean(working) || !listedCategories.some(item => !item.visible)}
+          onclick={() => showCategories(listedCategories.filter(item => !item.visible).map(item => item.name), true)}>
+          Listelenenleri göster</button>
+        <button disabled={Boolean(working) || !listedCategories.some(item => item.visible)}
+          onclick={() => showCategories(listedCategories.filter(item => item.visible).map(item => item.name), false)}>
+          Listelenenleri gizle</button>
+      </div>
+      {#if categories.length}
+        <p class="hint">{shownCategories.length} / {categories.length} kategori açık ·
+          {formatter.format(shownCategories.reduce((sum, item) => sum + item.total, 0))} {categoryUnit} görünüyor</p>
+        <ul class="categories">
+          {#each listedCategories as category (category.name)}
+            <li><label class:off={!category.visible}>
+              <input type="checkbox" checked={category.visible} disabled={Boolean(working)}
+                onchange={(event) => showCategories([category.name], event.currentTarget.checked)} />
+              <span class="category-name">{category.name}</span>
+              <small>{formatter.format(category.total)} {categoryUnit}{category.selected ? ` · ${category.selected} seçili` : ''}</small>
+            </label></li>
+          {:else}
+            <li class="empty">Bu adla kategori yok.</li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="empty" role="status">{loading ? 'Yükleniyor…' : 'Kategoriler katalog yenilenince görünür.'}</p>
+      {/if}
     {:else if section === 'status' && status}
       <div class="status-grid">
         <section class="panel">
@@ -472,7 +560,8 @@
         <section class="panel">
           <h2>Dosyalar ve rehber</h2>
           <dl><dt>Son yerel senkron</dt><dd>{date(status.last_sync)}</dd>
-            <dt>Rehberli kanal</dt><dd>{status.epg_channels}</dd></dl>
+            <dt>Rehberli kanal</dt><dd>{status.epg_channels}</dd>
+            {#if status.epg_error}<dt>Xtream rehberi</dt><dd>Sağlayıcı sunmuyor veya okunamadı</dd>{/if}</dl>
           <button class="quiet" disabled={Boolean(working)} onclick={() => action('/api/sync', 'Yerel senkron sıraya alındı.')}>↻ Dosyaları eşitle</button>
         </section>
         {#if status.problems.length}

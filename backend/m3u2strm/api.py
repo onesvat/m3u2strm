@@ -1,6 +1,7 @@
 import fcntl
 import re
 from contextlib import asynccontextmanager
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
@@ -21,6 +22,10 @@ class Selection(BaseModel):
 
 class ChannelSelection(BaseModel):
     selected: bool
+
+
+class CategoryChanges(BaseModel):
+    categories: dict[str, bool]
 
 
 def public(provider, value, field=""):
@@ -106,6 +111,16 @@ def create_app(settings=None):
     @app.get("/api/categories")
     def groups(kind: str | None = Query(None, pattern="^(series|movie|channel)$")):
         return expose(service().catalog.groups(kind))
+
+    @app.get("/api/settings/categories/{kind}")
+    def category_settings(kind: Literal["movie", "series", "channel"]):
+        return expose(service().catalog.category_settings(kind))
+
+    @app.put("/api/settings/categories/{kind}")
+    def set_categories(kind: Literal["movie", "series", "channel"], body: CategoryChanges):
+        if not service().catalog.set_categories(kind, body.categories):
+            raise HTTPException(404, "Kategori bulunamadı.")
+        return expose(service().catalog.category_settings(kind))
 
     @app.get("/api/titles/{key}")
     def details(key: str):

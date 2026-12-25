@@ -180,83 +180,103 @@ class Output:
         return (path, url) if written else None, 0
 
     def run(self, provider_xml, on_jobs=None):
+        """Write the selected titles. Each title is its own transaction, because file access
+        on a busy disk can be slow and must not keep the catalog locked for the whole run."""
         changed = []
         jobs = []
-        errors = []
-        with self.catalog.connect(write=True) as db:
-            targets = [item_view(row) for row in db.execute(
-                ITEM_QUERY + " WHERE s.selected=1 AND i.excluded=0 AND i.kind!='channel' AND i.active=1 ORDER BY i.key"
+        with self.catalog.connect() as db:
+            keys = [row[0] for row in db.execute(
+                """SELECT i.key FROM items i JOIN selections s ON s.key=i.key
+                   WHERE s.selected=1 AND i.excluded<2 AND i.kind!='channel' AND i.active=1 ORDER BY i.key"""
             )]
-            for item in targets:
-                key = item["key"]
-                name = safe_name(item["name"])
-                if item["kind"] == "movie" and item.get("year") and not re.search(r"\(\d{4}\)$", name):
-                    name = f"{name} ({item['year']})"
-                folder_kind = "movies" if item["kind"] == "movie" else "series"
-                stored = db.execute("SELECT path FROM paths WHERE key=?", (key,)).fetchone()
-                if item["kind"] == "movie" and stored and str(stored[0]).endswith(".strm"):
-                    folder = Path(stored[0]).parent
-                    movie_path = Path(stored[0])
-                elif item["kind"] == "movie":
-                    movie_path = Path(self.reserve(db, item, Path(folder_kind) / name))
-                    folder = movie_path.parent
-                else:
-                    folder = Path(self.reserve(db, item, Path(folder_kind) / name))
-                episodes = self.catalog.episodes(db, key) if item["kind"] == "series" else []
-                local_count = 0
-                if item["kind"] == "movie":
-                    entries = [(item, movie_path)]
-                else:
-                    entries = [
-                        (episode, folder / f"Season {episode['season']:02d}" /
-                         f"{folder.name} S{episode['season']:02d}E{episode['episode']:02d}.strm")
-                        for episode in episodes
-                    ]
-                for entry, path in entries:
-                    result, local = self.strm(db, key, entry, path, changed)
-                    local_count += local
-                    if result and item["download"]:
-                        download_path, download_url = result
-                        jobs.append((entry["key"], download_path, download_url, item["name"] if item["kind"] == "movie"
-                                     else f"{item['name']} S{entry['season']:02d}E{entry['episode']:02d}"))
-                write_state(db, f"local:{key}", local_count)
-                if item.get("tmdb") and entries:
-                    name = "movie.nfo" if item["kind"] == "movie" else "tvshow.nfo"
-                    self.store(db, key, (folder / name).as_posix(), nfo(item),
-                               lambda previous: b"<!-- m3u2strm -->" in previous, changed)
-
-            raw_channels = db.execute(
-                ITEM_QUERY + " WHERE s.selected=1 AND i.kind='channel' ORDER BY fold(json_extract(i.data,'$.name'))"
-            ).fetchall()
-            channels = [item_view(row) for row in raw_channels if not row["excluded"]]
-            if not any(not channel["active"] for channel in channels):
-                if channels and self.provider.configured:
-                    if not self.store(db, "live", "live.m3u", m3u(channels, self.provider),
-                                      lambda previous: digest(previous) == read_state(db, "legacy_live_digest"), changed):
-                        errors.append("Mevcut canlı TV listesi uygulamaya ait değil.")
-                elif not channels:
-                    row = db.execute("SELECT digest FROM managed WHERE path='live.m3u'").fetchone()
-                    if row:
-                        self.remove(db, "live.m3u", row["digest"])
-            if not any(not channel["active"] for channel in channels):
-                try:
-                    external, mapping = epg.fallback(self.settings)
-                    guide, count = epg.generate(channels, provider_xml, external, mapping)
-                    if count:
-                        self.store(db, "live", "guide.xml", guide,
-                                   lambda previous: b'generator-info-name="m3u2strm"' in previous, changed)
-                    else:
-                        row = db.execute("SELECT digest FROM managed WHERE path='guide.xml'").fetchone()
-                        if row:
-                            self.remove(db, "guide.xml", row["digest"])
-                    write_state(db, "epg_channels", count)
-                except (OSError, ValueError, SyntaxError):
-                    errors.append("Yerel XMLTV rehberi veya eşleme dosyası okunamadı.")
+        for key in keys:
+            with self.catalog.connect(write=True) as db:
+                # The selection may have changed since the list was read.
+                row = db.execute(ITEM_QUERY + " WHERE i.key=? AND s.selected=1", (key,)).fetchone()
+                if row:
+                    self.title(db, item_view(row), changed, jobs)
+        with self.catalog.connect(write=True) as db:
+            errors = self.live(db, provider_xml, changed)
             write_state(db, "last_sync", now())
             write_state(db, "sync_error", " ".join(errors) or None)
         if on_jobs:
             on_jobs(jobs)
         return changed
+
+    def title(self, db, item, changed, jobs):
+        key = item["key"]
+        name = safe_name(item["name"])
+        if item["kind"] == "movie" and item.get("year") and not re.search(r"\(\d{4}\)$", name):
+            name = f"{name} ({item['year']})"
+        folder_kind = "movies" if item["kind"] == "movie" else "series"
+        stored = db.execute("SELECT path FROM paths WHERE key=?", (key,)).fetchone()
+        if item["kind"] == "movie" and stored and str(stored[0]).endswith(".strm"):
+            folder = Path(stored[0]).parent
+            movie_path = Path(stored[0])
+        elif item["kind"] == "movie":
+            movie_path = Path(self.reserve(db, item, Path(folder_kind) / name))
+            folder = movie_path.parent
+        else:
+            folder = Path(self.reserve(db, item, Path(folder_kind) / name))
+        episodes = self.catalog.episodes(db, key) if item["kind"] == "series" else []
+        local_count = 0
+        if item["kind"] == "movie":
+            entries = [(item, movie_path)]
+        else:
+            entries = [
+                (episode, folder / f"Season {episode['season']:02d}" /
+                 f"{folder.name} S{episode['season']:02d}E{episode['episode']:02d}.strm")
+                for episode in episodes
+            ]
+        for entry, path in entries:
+            result, local = self.strm(db, key, entry, path, changed)
+            local_count += local
+            if result and item["download"]:
+                download_path, download_url = result
+                jobs.append((entry["key"], download_path, download_url, item["name"] if item["kind"] == "movie"
+                             else f"{item['name']} S{entry['season']:02d}E{entry['episode']:02d}"))
+        write_state(db, f"local:{key}", local_count)
+        if item.get("tmdb") and entries:
+            name = "movie.nfo" if item["kind"] == "movie" else "tvshow.nfo"
+            self.store(db, key, (folder / name).as_posix(), nfo(item),
+                       lambda previous: b"<!-- m3u2strm -->" in previous, changed)
+
+    def live(self, db, provider_xml, changed):
+        errors = []
+        selected = [item_view(row) for row in db.execute(
+            ITEM_QUERY + " WHERE s.selected=1 AND i.kind='channel' AND i.excluded<2"
+            " ORDER BY fold(json_extract(i.data,'$.name'))"
+        )]
+        channels = [channel for channel in selected if channel["active"]]
+        missing = [channel["name"] for channel in selected if not channel["active"]]
+        if missing:
+            names = ", ".join(missing[:5]) + (f" ve {len(missing) - 5} kanal daha" if len(missing) > 5 else "")
+            errors.append(f"Seçili kanal sağlayıcıda artık yok: {names}.")
+        if missing and not channels:
+            return errors  # Keep the last working list when every selected channel is gone.
+        if channels and self.provider.configured:
+            if not self.store(db, "live", "live.m3u", m3u(channels, self.provider),
+                              lambda previous: digest(previous) == read_state(db, "legacy_live_digest"), changed):
+                errors.append("Mevcut canlı TV listesi uygulamaya ait değil.")
+        elif not channels:
+            self.discard(db, "live.m3u")
+        try:
+            external, mapping = epg.fallback(self.settings)
+            guide, count = epg.generate(channels, provider_xml, external, mapping)
+            if count:
+                self.store(db, "live", "guide.xml", guide,
+                           lambda previous: b'generator-info-name="m3u2strm"' in previous, changed)
+            else:
+                self.discard(db, "guide.xml")
+            write_state(db, "epg_channels", count)
+        except (OSError, ValueError, SyntaxError):
+            errors.append("Yerel XMLTV rehberi veya eşleme dosyası okunamadı.")
+        return errors
+
+    def discard(self, db, relative):
+        row = db.execute("SELECT digest FROM managed WHERE path=?", (relative,)).fetchone()
+        if row:
+            self.remove(db, relative, row["digest"])
 
     def cleanup(self, key):
         with self.catalog.connect(write=True) as db:
